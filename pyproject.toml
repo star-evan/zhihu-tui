@@ -12,8 +12,8 @@ dependencies = ["pyzhihu-cli>=0.2.4", "textual>=0.80"]
 zh = "zhihu_tui.app:main"
 
 [project.urls]
-Homepage = "https://github.com/starr-evan/zhihu-tui"
-Issues = "https://github.com/starr-evan/zhihu-tui/issues"
+Homepage = "https://github.com/star-evan/zhihu-tui"
+Issues = "https://github.com/star-evan/zhihu-tui/issues"
 
 [build-system]
 requires = ["hatchling"]

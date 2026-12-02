@@ -21,9 +21,9 @@
 把下面这段话整段复制,粘贴给你的 Agent(Claude Code、Codex 等),它会替你装好并带你登录:
 
 ```
-请帮我安装并登录 zhihu-tui(https://github.com/starr-evan/zhihu-tui),按顺序执行:
+请帮我安装并登录 zhihu-tui(https://github.com/star-evan/zhihu-tui),按顺序执行:
 1. 确认 Python 3.10 及以上,没有就先装好。
-2. 执行 pipx install git+https://github.com/starr-evan/zhihu-tui;没有 pipx 就先 pip install --user pipx。
+2. 执行 pipx install git+https://github.com/star-evan/zhihu-tui;没有 pipx 就先 pip install --user pipx。
 3. 执行 pipx install pyzhihu-cli,得到 zhihu 命令。
 4. 执行 zhihu login --qrcode,把生成的二维码图片 ~/.zhihu-cli/login_qrcode.png 打开给我,我用知乎 App 扫码并确认,最多等 2 分钟,超时就重新生成。
 5. 登录成功后执行 zhihu status 确认,再告诉我用 zh 启动,以及 1/2/3 切换标签、n/p 翻页、a 看全部回答、s 打开设置。
@@ -56,10 +56,10 @@
 需要 Python 3.10 及以上。`pipx` 或 `pip` 都可以:
 
 ```
-pipx install git+https://github.com/starr-evan/zhihu-tui
+pipx install git+https://github.com/star-evan/zhihu-tui
 ```
 
-也可以从 [Releases](https://github.com/starr-evan/zhihu-tui/releases) 下载 wheel 安装:
+也可以从 [Releases](https://github.com/star-evan/zhihu-tui/releases) 下载 wheel 安装:
 
 ```
 pipx install ./zhihu_tui-0.2.0-py3-none-any.whl
@@ -68,7 +68,7 @@ pipx install ./zhihu_tui-0.2.0-py3-none-any.whl
 本地开发:
 
 ```
-git clone https://github.com/starr-evan/zhihu-tui
+git clone https://github.com/star-evan/zhihu-tui
 cd zhihu-tui
 pip install -e .
 ```

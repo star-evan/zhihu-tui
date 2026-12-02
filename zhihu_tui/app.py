@@ -23,7 +23,7 @@ from zhihu_cli.client import ZhihuClient
 from . import __version__
 from .themes import THEMES, load_theme, save_theme
 
-REPO_URL = "https://github.com/starr-evan/zhihu-tui"
+REPO_URL = "https://github.com/star-evan/zhihu-tui"
 
 
 def real_url(href: str) -> str:

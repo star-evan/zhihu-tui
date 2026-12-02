@@ -21,9 +21,9 @@ The command is `zh`. The UI is built with [Textual](https://github.com/Textualiz
 Copy the whole block below and paste it to your Agent (Claude Code, Codex, etc.). It will install everything and walk you through login:
 
 ```
-Please install and log in to zhihu-tui (https://github.com/starr-evan/zhihu-tui), step by step:
+Please install and log in to zhihu-tui (https://github.com/star-evan/zhihu-tui), step by step:
 1. Make sure Python 3.10+ is available; install it if not.
-2. Run: pipx install git+https://github.com/starr-evan/zhihu-tui (install pipx first with pip install --user pipx if missing).
+2. Run: pipx install git+https://github.com/star-evan/zhihu-tui (install pipx first with pip install --user pipx if missing).
 3. Run: pipx install pyzhihu-cli to get the `zhihu` command.
 4. Run: zhihu login --qrcode, then open ~/.zhihu-cli/login_qrcode.png for me to scan with the Zhihu app and confirm. Wait up to 2 minutes; regenerate on timeout.
 5. After login, run zhihu status to verify, then tell me to start with `zh` and the keys: 1/2/3 switch tabs, n/p page through, a all answers, s settings.
@@ -56,10 +56,10 @@ It is just a small tool, and I am happy if it helps you. If you find it handy an
 Python 3.10+ is required. `pipx` or `pip` both work:
 
 ```
-pipx install git+https://github.com/starr-evan/zhihu-tui
+pipx install git+https://github.com/star-evan/zhihu-tui
 ```
 
-Or download the wheel from [Releases](https://github.com/starr-evan/zhihu-tui/releases):
+Or download the wheel from [Releases](https://github.com/star-evan/zhihu-tui/releases):
 
 ```
 pipx install ./zhihu_tui-0.2.0-py3-none-any.whl
@@ -68,7 +68,7 @@ pipx install ./zhihu_tui-0.2.0-py3-none-any.whl
 For development:
 
 ```
-git clone https://github.com/starr-evan/zhihu-tui
+git clone https://github.com/star-evan/zhihu-tui
 cd zhihu-tui
 pip install -e .
 ```
