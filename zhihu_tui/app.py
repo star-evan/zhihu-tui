@@ -1,26 +1,31 @@
 from __future__ import annotations
 
+import argparse
 import re
+import sys
 import threading
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from rich.style import Style
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Footer, Label, ListItem, ListView, OptionList, Static
+from textual.widgets import Footer, Input, Label, ListItem, ListView, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 from zhihu_cli.auth import cookie_str_to_dict, get_cookie_string
 from zhihu_cli.client import ZhihuClient
 
 from . import __version__
+from .history import add_history, load_history
 from .themes import THEMES, load_theme, save_theme
 
 REPO_URL = "https://github.com/star-evan/zhihu-tui"
@@ -231,6 +236,26 @@ def plain(html: str) -> str:
     return render(html).plain
 
 
+def md_to_html(text: str) -> str:
+    from markdown_it import MarkdownIt
+
+    return MarkdownIt().render(text).strip()
+
+
+def parse_markdown_file(path: Path, title_override: str | None = None) -> tuple[str, str]:
+    raw = path.read_text(encoding="utf-8").strip()
+    title = (title_override or "").strip()
+    body = raw
+    if not title:
+        m = re.match(r"^#\s+(.+?)\s*(?:\n+|$)", raw)
+        if m:
+            title = m.group(1).strip()
+            body = raw[m.end() :].strip()
+        else:
+            title = path.stem
+    return title, md_to_html(body)
+
+
 def fmt_time(ts: int) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
 
@@ -321,10 +346,12 @@ class Api:
         body = t.get("content") or t.get("excerpt_new") or t.get("excerpt") or t.get("preview_text") or ""
         if kind == "answer":
             q = t.get("question") or {}
-            title, aid = q.get("title", ""), str(t.get("id", ""))
+            title = plain(q.get("title") or q.get("name") or t.get("title") or "")
+            aid = str(t.get("id", ""))
             url = f"https://www.zhihu.com/question/{q.get('id')}/answer/{aid}"
         else:
-            title, aid = t.get("title", ""), None
+            title = plain(t.get("title") or "")
+            aid = None
             url = f"https://zhuanlan.zhihu.com/p/{t.get('id')}"
         return Doc(
             title=title or "(无标题)",
@@ -375,9 +402,77 @@ class Api:
             out.append(f"{name}  ♥{likes}\n{plain(c.get('content', ''))}")
         return out
 
+    def doc_by_url(self, item: dict) -> Doc | None:
+        aid, url = item.get("aid"), item["url"]
+        with self.lock:
+            if aid:
+                t = {"type": "answer", **self.client.get_answer(aid)}
+            else:
+                t = {"type": "article", **self.client._get(f"https://www.zhihu.com/api/v4/articles/{url.rsplit('/', 1)[-1]}")}
+        return self.doc_from_target(t)
+
+    def collect(self, cid: str, doc: Doc) -> bool:
+        kind, content_id = ("answer", doc.aid) if doc.aid else ("article", doc.url.rsplit("/", 1)[-1])
+        with self.lock:
+            r = self.client._session.post(
+                f"https://www.zhihu.com/api/v4/collections/{cid}/contents",
+                params={"content_id": content_id, "content_type": kind},
+                timeout=10,
+            )
+        return r.status_code == 200
+
     def vote(self, aid: str) -> bool:
         with self.lock:
             return self.client.vote_up(aid)
+
+    def search(self, keyword: str, offset: int = 0, limit: int = 20) -> list[Doc]:
+        with self.lock:
+            data = self.client.search(keyword, offset=offset, limit=limit).get("data", [])
+        docs: list[Doc] = []
+        for it in data:
+            obj = it.get("object") or {}
+            d = self.doc_from_target(obj)
+            if d:
+                docs.append(d)
+        return docs
+
+    def create_pin(self, title: str, content: str = "") -> dict:
+        with self.lock:
+            return self.client.create_pin(title.strip(), content.strip())
+
+    def create_article(self, title: str, html: str, topic_ids: list[str] | None = None) -> dict:
+        with self.lock:
+            return self.client.create_article(title.strip(), html, topic_ids=topic_ids or None)
+
+    def create_answer(self, qid: str, content: str) -> dict:
+        html = md_to_html(content.strip())
+        payload = {
+            "content": html,
+            "reshipment_settings": "allowed",
+            "comment_permission": "all",
+            "is_report": False,
+            "push_activity": True,
+        }
+        with self.lock:
+            r = self.client._session.post(
+                f"https://www.zhihu.com/api/v4/questions/{qid}/answers",
+                json=payload,
+                timeout=15,
+            )
+        if r.status_code == 401:
+            raise RuntimeError("登录已失效，请重新执行 zhihu login --qrcode")
+        if r.status_code not in (200, 201):
+            msg = r.text[:160]
+            try:
+                err = r.json().get("error") or {}
+                msg = err.get("message") or msg
+            except Exception:
+                pass
+            raise RuntimeError(f"发布失败 ({r.status_code}): {msg}")
+        try:
+            return r.json()
+        except Exception:
+            return {}
 
 
 class Reader(Screen):
@@ -388,8 +483,10 @@ class Reader(Screen):
         ("k,up", "scroll(-1)", "上滚"),
         ("space", "page", "翻页"),
         ("a", "question", "全部回答"),
+        ("e", "answer", "写回答"),
         ("c", "comments", "评论"),
         ("v", "vote", "赞同"),
+        ("f", "collect", "收藏"),
         ("o", "open", "浏览器打开"),
         ("escape,b", "app.pop_screen", "返回"),
     ]
@@ -430,6 +527,7 @@ class Reader(Screen):
         self.query_one("#meta", Static).update(meta)
         self.query_one("#text", Static).update(d.body if d.body.plain else Text("(无正文)"))
         self.query_one("#body", VerticalScroll).scroll_home(animate=False)
+        add_history(d.title, d.author, d.url, d.aid, d.qid)
 
     def action_step(self, delta: int) -> None:
         new = self.idx + delta
@@ -515,6 +613,54 @@ class Reader(Screen):
         if self.doc.aid:
             self.do_vote(self.doc.aid)
 
+    def action_answer(self) -> None:
+        if not self.doc.qid:
+            self.notify("文章没有对应的问题")
+            return
+        qid, title = self.doc.qid, self.doc.title
+        self.app.push_screen(AnswerComposer(title), lambda text: self.do_answer(qid, text))
+
+    @work(thread=True)
+    def do_answer(self, qid: str, content: str | None) -> None:
+        if not content:
+            return
+        self.app.call_from_thread(self.notify, "正在发布回答…")
+        try:
+            res = self.api.create_answer(qid, content)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, f"回答发布失败: {e}", severity="error")
+            return
+        aid = res.get("id")
+        msg = f"回答已发布 (id={aid})" if aid else "回答已发布"
+        self.app.call_from_thread(self.notify, msg)
+
+    def action_collect(self) -> None:
+        self.load_collections()
+
+    @work(thread=True)
+    def load_collections(self) -> None:
+        try:
+            cols = self.api.collections()
+        except Exception as e:
+            self.app.call_from_thread(self.notify, f"收藏夹加载失败: {e}", severity="error")
+            return
+        if not cols:
+            self.app.call_from_thread(self.notify, "还没有收藏夹")
+            return
+        doc = self.doc
+        self.app.call_from_thread(self.app.push_screen, CollectPicker(cols), lambda cid: self.do_collect(cid, doc))
+
+    @work(thread=True)
+    def do_collect(self, cid: str | None, doc: Doc) -> None:
+        if not cid:
+            return
+        try:
+            ok = self.api.collect(cid, doc)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, f"收藏失败: {e}", severity="error")
+            return
+        self.app.call_from_thread(self.notify, "已收藏" if ok else "收藏失败")
+
     @work(thread=True)
     def do_vote(self, aid: str) -> None:
         try:
@@ -559,6 +705,11 @@ class Home(Screen):
         ("1", "mode('hot')", "热榜"),
         ("2", "mode('feed')", "推荐"),
         ("3", "mode('fav')", "收藏"),
+        ("4", "mode('history')", "历史"),
+        ("left", "tab(-1)", "上一标签"),
+        ("right", "tab(1)", "下一标签"),
+        ("/", "search", "搜索"),
+        ("w", "pin", "发想法"),
         ("r", "reload", "刷新"),
         ("m", "boss", "老板键"),
         ("q", "app.quit", "退出"),
@@ -571,6 +722,7 @@ class Home(Screen):
         self.hot: list[dict] = []
         self.feed: list[Doc] = []
         self.cols: list[dict] = []
+        self.history: list[dict] = []
         self.more_loading = False
 
     def compose(self) -> ComposeResult:
@@ -585,14 +737,39 @@ class Home(Screen):
     def action_boss(self) -> None:
         self.app.push_screen(Boss())
 
+    def action_search(self) -> None:
+        self.app.push_screen(SearchScreen(self.api))
+
+    def action_pin(self) -> None:
+        self.app.push_screen(PinComposer(), self.do_pin)
+
+    @work(thread=True)
+    def do_pin(self, data: tuple[str, str] | None) -> None:
+        if not data:
+            return
+        title, content = data
+        self.app.call_from_thread(self.notify, "正在发布想法…")
+        try:
+            res = self.api.create_pin(title, content)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, f"想法发布失败: {e}", severity="error")
+            return
+        pid = res.get("id") or (res.get("data") or {}).get("id")
+        msg = f"想法已发布 (id={pid})" if pid else "想法已发布"
+        self.app.call_from_thread(self.notify, msg)
+
     def action_reload(self) -> None:
         if self.mode == "hot":
             self.hot = []
         elif self.mode == "feed":
             self.feed = []
-        else:
+        elif self.mode == "fav":
             self.cols = []
         self.action_mode(self.mode)
+
+    def action_tab(self, delta: int) -> None:
+        modes = ["hot", "feed", "fav", "history"]
+        self.action_mode(modes[(modes.index(self.mode) + delta) % len(modes)])
 
     def action_mode(self, mode: str) -> None:
         self.mode = mode
@@ -602,8 +779,14 @@ class Home(Screen):
         tabs.append(" 2 推荐 ", style="reverse bold" if mode == "feed" else "dim")
         tabs.append("  ")
         tabs.append(" 3 收藏 ", style="reverse bold" if mode == "fav" else "dim")
+        tabs.append("  ")
+        tabs.append(" 4 历史 ", style="reverse bold" if mode == "history" else "dim")
         tabs.append(f"     已登录: {self.api.me}", style="dim")
         self.query_one("#tabs", Static).update(tabs)
+        if mode == "history":
+            self.history = load_history()
+            self.fill()
+            return
         if (mode == "hot" and self.hot) or (mode == "feed" and self.feed) or (mode == "fav" and self.cols):
             self.fill()
         else:
@@ -635,6 +818,9 @@ class Home(Screen):
         if self.mode == "hot":
             for i, r in enumerate(self.hot, 1):
                 lv.append(ListItem(Label(f"{i:>2}  {r['title']}   [dim]{r['heat']}[/dim]")))
+        elif self.mode == "history":
+            for h in self.history:
+                lv.append(ListItem(Label(f"{h['title']}   [dim]{h['author']}  {fmt_time(h['ts'])}[/dim]")))
         elif self.mode == "fav":
             for c in self.cols:
                 lv.append(ListItem(Label(f"{c['title']}   [dim]{c['count']} 项[/dim]")))
@@ -668,15 +854,30 @@ class Home(Screen):
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         i = event.list_view.index or 0
-        items = {"hot": self.hot, "feed": self.feed, "fav": self.cols}[self.mode]
+        items = {"hot": self.hot, "feed": self.feed, "fav": self.cols, "history": self.history}[self.mode]
         if i >= len(items):
             return
         if self.mode == "hot":
             self.open_question(self.hot[i]["qid"])
+        elif self.mode == "history":
+            self.open_history(self.history[i])
         elif self.mode == "fav":
             self.open_collection(self.cols[i]["id"])
         else:
             self.app.push_screen(Reader(self.api, self.feed, i, lambda n: self.api.feed(want=6, known={d.url for d in self.feed})))
+
+    @work(thread=True)
+    def open_history(self, item: dict) -> None:
+        self.app.call_from_thread(self.notify, "加载内容…")
+        try:
+            doc = self.api.doc_by_url(item)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, f"加载失败: {e}", severity="error")
+            return
+        if not doc:
+            self.app.call_from_thread(self.notify, "内容已不可用")
+            return
+        self.app.call_from_thread(self.app.push_screen, Reader(self.api, [doc], 0, lambda n: []))
 
     @work(thread=True)
     def open_collection(self, cid: str) -> None:
@@ -782,6 +983,179 @@ class Settings(ModalScreen):
             self.app.push_screen(About())
 
 
+class PinComposer(ModalScreen[tuple[str, str] | None]):
+    BINDINGS = [
+        Binding("ctrl+s", "submit", "发布", priority=True),
+        Binding("escape", "cancel", "取消", priority=True),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="composer-dialog"):
+            yield Label("发想法", id="dialog-title")
+            yield Input(placeholder="想法标题（必填）", id="pin-title")
+            yield TextArea(placeholder="补充正文（可选，支持多行）", id="pin-body")
+            yield Static("Tab 切换   Ctrl+S 发布   Esc 取消", id="dialog-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#pin-title", Input).focus()
+
+    def action_submit(self) -> None:
+        title = self.query_one("#pin-title", Input).value.strip()
+        body = self.query_one("#pin-body", TextArea).text.strip()
+        if not title:
+            self.app.notify("标题不能为空", severity="error")
+            return
+        self.dismiss((title, body))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class AnswerComposer(ModalScreen[str | None]):
+    BINDINGS = [
+        Binding("ctrl+s", "submit", "发布", priority=True),
+        Binding("escape", "cancel", "取消", priority=True),
+    ]
+
+    def __init__(self, question_title: str) -> None:
+        super().__init__()
+        self.question_title = question_title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="composer-dialog"):
+            yield Label(f"写回答 · {self.question_title}", id="dialog-title")
+            yield TextArea(placeholder="输入回答内容（支持 Markdown）", id="answer-body")
+            yield Static("Ctrl+S 发布   Esc 取消", id="dialog-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#answer-body", TextArea).focus()
+
+    def action_submit(self) -> None:
+        body = self.query_one("#answer-body", TextArea).text.strip()
+        if not body:
+            self.app.notify("回答内容不能为空", severity="error")
+            return
+        self.dismiss(body)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SearchScreen(Screen):
+    BINDINGS = [
+        ("/", "focus_input", "搜索"),
+        Binding("escape", "app.pop_screen", "返回", priority=True),
+    ]
+
+    def __init__(self, api: Api) -> None:
+        super().__init__()
+        self.api = api
+        self.keyword = ""
+        self.docs: list[Doc] = []
+        self._offset = 0
+        self._fetching = False
+
+    def compose(self) -> ComposeResult:
+        yield Input(placeholder="输入关键词回车搜索知乎…", id="search-input")
+        yield ListView(id="search-list")
+        yield Static(id="status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#search-input", Input).focus()
+
+    def action_focus_input(self) -> None:
+        self.query_one("#search-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        kw = event.value.strip()
+        if not kw:
+            return
+        self.keyword = kw
+        self.docs = []
+        self._offset = 0
+        self.query_one("#search-list", ListView).clear()
+        self.run_search(kw, 0)
+
+    @work(thread=True, exclusive=True)
+    def run_search(self, kw: str, offset: int) -> None:
+        self._fetching = True
+        self.app.call_from_thread(self.notify, f"搜索「{kw}」…")
+        try:
+            more = self.api.search(kw, offset=offset, limit=20)
+        except Exception as e:
+            self._fetching = False
+            self.app.call_from_thread(self.notify, f"搜索失败: {e}", severity="error")
+            return
+        self._fetching = False
+        self.app.call_from_thread(self._apply_results, kw, offset, more)
+
+    def _apply_results(self, kw: str, offset: int, more: list[Doc]) -> None:
+        if kw != self.keyword:
+            return
+        self._offset = offset + 20
+        lv = self.query_one("#search-list", ListView)
+        seen = {d.url for d in self.docs}
+        added = [d for d in more if d.url not in seen]
+        self.docs.extend(added)
+        for d in added:
+            tag = "文章" if d.aid is None else "回答"
+            lv.append(ListItem(Label(f"[{tag}] {d.title}   [dim]{d.author} ▲{d.votes}[/dim]")))
+        if not self.docs:
+            self.notify("没有找到相关回答或文章")
+        elif offset == 0:
+            lv.index = 0
+            lv.focus()
+            self.notify(f"找到 {len(self.docs)} 条结果")
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        lv = event.list_view
+        if self.keyword and len(self.docs) > 1 and lv.index == len(self.docs) - 1 and not self._fetching:
+            self.run_search(self.keyword, self._offset)
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        i = event.list_view.index or 0
+        if i >= len(self.docs):
+            return
+        kw = self.keyword
+
+        def loader(_: int) -> list[Doc]:
+            more = self.api.search(kw, offset=self._offset, limit=20)
+            self._offset += 20
+            seen = {d.url for d in self.docs}
+            return [d for d in more if d.url not in seen]
+
+        self.app.push_screen(Reader(self.api, self.docs, i, loader))
+
+
+class CollectPicker(ModalScreen):
+    BINDINGS = [("escape", "dismiss_none", "取消")]
+
+    def __init__(self, cols: list[dict]) -> None:
+        super().__init__()
+        self.cols = cols
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("收藏到", id="dialog-title")
+            yield OptionList(
+                *[Option(f"{c['title']}   [dim]{c['count']} 项[/dim]", id=c["id"]) for c in self.cols],
+                id="collects",
+            )
+            yield Static("↑↓ 选择   Enter 收藏   Esc 取消", id="dialog-hint")
+
+    def on_mount(self) -> None:
+        ol = self.query_one("#collects", OptionList)
+        ol.highlighted = 0
+        ol.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option.id)
+
+    def action_dismiss_none(self) -> None:
+        self.dismiss(None)
+
+
 class ThemePicker(ModalScreen):
     BINDINGS = [("escape", "cancel", "取消")]
 
@@ -827,15 +1201,20 @@ class ZhihuApp(App):
     #status { height: 1; padding: 0 2; color: $text-muted; }
     #tabs { height: 1; margin: 0 1; }
     #meta { padding: 0 2; height: auto; background: $surface; }
-    #body { padding: 1 2; }
+    #body { padding: 1 0 1 2; }
+    #text { padding: 0 2 0 0; }
     ListView { margin: 1 1; background: $background; }
-    ThemePicker, Settings, About { align: center middle; }
+    ThemePicker, Settings, About, CollectPicker, PinComposer, AnswerComposer { align: center middle; }
     #dialog { width: 64; max-height: 90%; height: auto; border: round $primary; background: $surface; padding: 1 2; }
+    #composer-dialog { width: 76; max-height: 85%; height: auto; border: round $primary; background: $surface; padding: 1 2; }
+    #pin-title { margin-bottom: 1; }
+    #pin-body, #answer-body { height: 12; }
+    #search-input { margin: 1 1 0 1; }
     #dialog-title { text-style: bold; margin-bottom: 1; }
     #dialog-hint { color: $text-muted; margin-top: 1; }
     #about-body { height: auto; max-height: 24; }
     #settings-list { height: auto; background: $surface; border: none; padding: 0; }
-    #themes { height: auto; background: $surface; border: none; padding: 0; }
+    #collects, #themes { height: auto; background: $surface; border: none; padding: 0; }
     """
     BINDINGS = [("q", "quit", "退出"), ("s", "settings", "设置")]
     ENABLE_COMMAND_PALETTE = False
@@ -869,8 +1248,55 @@ class ZhihuApp(App):
         self._status_timer = self.set_timer(3, lambda: status.update(""))
 
 
-def main() -> None:
-    ZhihuApp().run()
+def _cli_pin(args: argparse.Namespace) -> int:
+    api = Api()
+    res = api.create_pin(args.title, args.content)
+    pid = res.get("id") or (res.get("data") or {}).get("id")
+    print(f"想法已发布: https://www.zhihu.com/pin/{pid}" if pid else "想法已发布")
+    return 0
+
+
+def _cli_post(args: argparse.Namespace) -> int:
+    path = Path(args.file).expanduser()
+    if not path.is_file():
+        raise SystemExit(f"文件不存在: {path}")
+    title, html = parse_markdown_file(path, args.title)
+    if args.dry_run:
+        print(f"标题: {title}\n长度: {len(html)} 字符\n---\n{html[:500]}")
+        return 0
+    api = Api()
+    res = api.create_article(title, html, topic_ids=args.topic)
+    aid = res.get("id") or (res.get("data") or {}).get("id")
+    print(f"文章已发布: https://zhuanlan.zhihu.com/p/{aid}" if aid else "文章已发布")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int | None:
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        ZhihuApp().run()
+        return 0
+    parser = argparse.ArgumentParser(prog="zh", description="知乎终端工具（无参数启动 TUI）")
+    parser.add_argument("-V", "--version", action="version", version=f"zhihu-tui {__version__}")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_pin = sub.add_parser("pin", help="发布一条知乎想法")
+    p_pin.add_argument("title", help="想法标题/内容")
+    p_pin.add_argument("content", nargs="?", default="", help="补充正文（可选）")
+    p_pin.set_defaults(func=_cli_pin)
+
+    p_post = sub.add_parser("post", help="将本地 Markdown 文件发布为知乎文章")
+    p_post.add_argument("file", help="Markdown 文件路径")
+    p_post.add_argument("-t", "--title", help="文章标题（默认取首行 # 标题或文件名）")
+    p_post.add_argument("--topic", action="append", default=[], help="话题 ID（可重复）")
+    p_post.add_argument("--dry-run", action="store_true", help="仅预览标题和转换后的 HTML，不发布")
+    p_post.set_defaults(func=_cli_post)
+
+    args = parser.parse_args(argv)
+    if hasattr(args, "func"):
+        return args.func(args)
+    parser.print_help()
+    return 0
 
 
 if __name__ == "__main__":

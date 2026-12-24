@@ -26,7 +26,7 @@ Please install and log in to zhihu-tui (https://github.com/star-evan/zhihu-tui),
 2. Run: pipx install git+https://github.com/star-evan/zhihu-tui (install pipx first with pip install --user pipx if missing).
 3. Run: pipx install pyzhihu-cli to get the `zhihu` command.
 4. Run: zhihu login --qrcode, then open ~/.zhihu-cli/login_qrcode.png for me to scan with the Zhihu app and confirm. Wait up to 2 minutes; regenerate on timeout.
-5. After login, run zhihu status to verify, then tell me to start with `zh` and the keys: 1/2/3 switch tabs, n/p page through, a all answers, s settings.
+5. After login, run zhihu status to verify, then tell me to start with `zh` and the keys: 1/2/3/4 or left/right switch tabs, n/p page through, a all answers, s settings.
 Never read, print, or upload my cookies. Credentials stay in ~/.zhihu-cli.
 ```
 
@@ -42,12 +42,14 @@ It is just a small tool, and I am happy if it helps you. If you find it handy an
 
 ## Features
 
-- Three tabs: hot list, personalised feed, favourites
+- Four tabs (hot list, personalised feed, favourites, browsing history), switched with number keys or left/right
 - Read answers and articles in the terminal: bold, quotes, lists, formulas, links
 - Images and videos shown as clickable links that open in your browser
 - Publish and edit times
 - Jump from any answer to all answers of its question
 - Read comments, upvote answers
+- In-app search (`/`), post pins (`w`), and write answers directly under a question (`e`)
+- CLI publishing: `zh pin "title" "body"` for pins, `zh post article.md` for Markdown articles
 - Five themes (light, dark, two colour-blind friendly, high contrast), switchable in settings
 - Boss key `m`: instantly swaps the screen for a fake compiler log
 
@@ -88,13 +90,21 @@ Then start:
 zh
 ```
 
+Or publish directly from the CLI:
+
+```
+zh pin "Quick thought" "Optional body"
+zh post ./article.md            # auto-extracts leading # Title, supports --dry-run
+```
+
 ## Keys
 
 | Where | Keys |
 |---|---|
-| Home | `1` hot, `2` feed, `3` favourites, `↑↓` select, `Enter` open, `r` refresh, `s` settings, `m` boss key, `q` quit |
+| Home | `1` hot, `2` feed, `3` favourites, `4` history, `←→` switch tabs, `/` search, `w` post pin, `↑↓` select, `Enter` open, `r` refresh, `s` settings, `m` boss key, `q` quit |
 | Reading | `n`/`→` next, `p`/`←` previous, `j`/`k` scroll, `space` page down |
-| Reading | `a` all answers, `c` comments, `v` upvote, `o` open in browser, `Esc` back |
+| Reading | `a` all answers, `e` write answer, `c` comments, `v` upvote, `f` favourite, `o` open in browser, `Esc` back |
+| Composer | `Tab` switch field, `Ctrl+S` publish, `Esc` cancel |
 
 ## Data source
 
@@ -106,7 +116,7 @@ All content comes from Zhihu (zhihu.com).
 2. Content copyright belongs to the original authors and Zhihu. This software does not store, republish, or distribute content; it only displays data returned by the API in your terminal.
 3. For personal learning and communication only. Follow Zhihu's terms of service and applicable laws; do not use it for bulk scraping or commercial purposes.
 4. The API used is unofficial and may change or break at any time. Logging in carries a risk of account restrictions, which you accept yourself.
-5. Credentials are stored only in `~/.zhihu-cli` on your machine and are never uploaded to any third party.
+5. Credentials are stored only in `~/.zhihu-cli`, and browsing history (title, author, link) only in `~/.config/zhihu-tui/history.json`, on your machine; neither is uploaded to any third party.
 6. The software is provided as is, without warranty of any kind.
 
 ## License
